@@ -35,6 +35,7 @@ function findChrome() {
     ...cached(join(home, 'Library/Caches/ms-playwright'), /^chromium-\d/, ['chrome-mac/Chromium.app/Contents/MacOS/Chromium']),
     ...cached(join(home, 'Library/Caches/ms-playwright'), /^chromium-\d/, ['chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium']),
     ...cached(join(home, '.cache/ms-playwright'), /^chromium-\d/, ['chrome-linux/chrome']),
+    ...cached(join(home, '.cache/ms-playwright'), /^chromium-\d/, ['chrome-linux64/chrome']),
     ...cached(join(process.env.LOCALAPPDATA ?? home, 'ms-playwright'), /^chromium-\d/, ['chrome-win/chrome.exe']),
   ]
   return candidates.find((p) => p && existsSync(p)) ?? null
@@ -44,7 +45,7 @@ async function withPage(fn) {
   const chrome = findChrome()
   if (!chrome) throw new Error('No Chrome, Chromium, Edge or Brave found. Install one, or set CHROME_PATH to its binary.')
   const profile = mkdtempSync(join(tmpdir(), 'taste-'))
-  const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain', '--password-store=basic', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--hide-scrollbars', '--mute-audio', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })
+  const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain', '--password-store=basic', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--hide-scrollbars', '--mute-audio', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true })
   const input = browser.stdio[3]
   const output = browser.stdio[4]
   const pending = new Map()
@@ -91,7 +92,15 @@ async function withPage(fn) {
     await send('Runtime.enable')
     return await fn(send, events, errors)
   } finally {
-    browser.kill()
+    // On Linux many /usr/bin/<browser> paths are shell launchers whose real browser is a
+    // child: killing the launcher alone leaks it and the run never exits. The browser was
+    // spawned detached, so its pid leads a process group; kill the group, fall back to the
+    // single process where group kill is unavailable (Windows).
+    try {
+      process.kill(-browser.pid, 'SIGKILL')
+    } catch {
+      try { browser.kill() } catch {}
+    }
     await new Promise((r) => setTimeout(r, 300))
     try {
       rmSync(profile, { recursive: true, force: true })
@@ -103,9 +112,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const timeout =(p, ms) => Promise.race([p, sleep(ms).then(() => undefined)])
 
 async function go(send, events, url) {
-  const loaded = events('Page.loadEventFired')
-  await send('Page.navigate', { url })
-  await timeout(loaded, 30_000)
+  const loaded = events('Page.loadEventFired').then(() => 'loaded')
+  const nav = await send('Page.navigate', { url })
+  if (nav && nav.errorText) throw new Error('Navigation failed (' + nav.errorText + '): ' + url)
+  const done = await timeout(loaded, 30_000)
+  if (done !== 'loaded') throw new Error('Navigation did not finish loading within 30 s: ' + url)
 }
 
 async function evaluate(send, expression) {
@@ -248,8 +259,20 @@ const CONSENT = `(() => {
   // any language: accept first, else reject (either clears the banner), else hide it
   const accept = /^(accept|allow|agree|i agree|got it|ok|okay|accepter|tout accepter|j'accepte|autoriser|d'accord|akzeptieren|alle akzeptieren|zustimmen|einverstanden|aceptar|acepto|accetta|accetto|aceitar|accepteren|akkoord|godkänn|hyväksy)\\b/i
   const reject = /^(reject|decline|deny|refuser|tout refuser|ablehnen|alle ablehnen|rechazar|rifiuta|rejeitar|weigeren)\\b/i
+  // only a button inside a fixed/sticky container at a viewport edge is banner-like; a page
+  // without a banner must not lose an ordinary "OK" or "Allow" control to the accept regex
+  const inBanner = (el) => {
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      const cs = getComputedStyle(n)
+      if (cs.position === 'fixed' || cs.position === 'sticky') {
+        const r = n.getBoundingClientRect()
+        return r.top <= 8 || r.bottom >= innerHeight - 8 || r.left <= 8 || r.right >= innerWidth - 8
+      }
+    }
+    return false
+  }
   const btns = [...document.querySelectorAll('button, a[role=button], [role=button], input[type=button], input[type=submit]')]
-    .filter((el) => el.getBoundingClientRect().width > 0)
+    .filter((el) => el.getBoundingClientRect().width > 0 && inBanner(el))
     .map((el) => ({ el, t: (el.textContent || el.value || '').trim().replace(/\\s+/g, ' ') }))
     .filter((b) => b.t.length <= 40)
   const b = btns.find((b) => accept.test(b.t)) || btns.find((b) => reject.test(b.t))
@@ -573,6 +596,7 @@ async function check(file, out) {
         await sleep(300)
         box = await evaluate(send, `(() => { const r = document.querySelector('.tc-frame').getBoundingClientRect(); return { x: r.x, y: r.y, width: Math.ceil(r.width), height: Math.ceil(r.height) } })()`)
       }
+      if (!/^[A-Za-z0-9_-]+$/.test(it.id)) throw new Error('Unsafe piece id ' + JSON.stringify(it.id) + ': use letters, digits, "-" and "_" only')
       const f = join(out, `${it.id}.png`)
       await screenshot(send, f, box)
       shots.push(f)
