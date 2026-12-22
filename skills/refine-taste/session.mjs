@@ -5,7 +5,7 @@
 //   node session.mjs reply <taste-dir>/<slug> <text>   answer on the page (a question, not a version)
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync, existsSync, statSync, lstatSync, realpathSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, existsSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { lookup } from 'node:dns/promises'
 import { join, resolve, extname, dirname, relative, sep, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,14 +33,11 @@ const safePath = (path) => {
   try {
     const resolved = realpathSync(path)
     return withinRoot(resolved) ? resolved : null
-  } catch (e) {
-    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(e.code)) return null
-    throw e
-  }
+  } catch { return null }
 }
 const safeFile = (path) => {
   const file = safePath(path)
-  return file && statSync(file).isFile() ? file : null
+  return file && statSync(file, { throwIfNoEntry: false })?.isFile() ? file : null
 }
 const nameOk = (s) => typeof s === 'string' && /^[^/\\\0]+$/.test(s) && s !== '.' && s !== '..'
 const canvasDir = (slug) => nameOk(slug) && safeFile(join(root, slug, 'index.html')) && safePath(join(root, slug))
@@ -50,7 +47,7 @@ const feedbackDir = (slug) => {
   const path = join(canvas, 'feedback')
   const dir = safePath(path)
   // A feedback queue belongs to its canvas; never redirect writes through a link.
-  return dir === path && statSync(dir).isDirectory() ? dir : null
+  return dir === path && statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : null
 }
 
 // Optional HTTPS proxy origin. The caller configures a trusted local proxy;
@@ -91,6 +88,16 @@ function queue(slug) {
   const ignore = join(dir, '.gitignore')
   try { writeFileSync(ignore, '*\n', { flag: 'wx' }) } catch (e) {
     if (e.code !== 'EEXIST' || !lstatSync(ignore).isFile()) throw e
+    if (safeFile(ignore) !== ignore) throw new Error('Invalid feedback ignore file')
+    if (readFileSync(ignore, 'utf8') !== '*\n') {
+      // Keep all feedback ignored, replacing an ordinary file atomically.
+      const temp = mkdtempSync(join(dir, '.ignore-'))
+      try {
+        const replacement = join(temp, '.gitignore')
+        writeFileSync(replacement, '*\n', { flag: 'wx' })
+        renameSync(replacement, ignore)
+      } finally { rmSync(temp, { recursive: true, force: true }) }
+    }
   }
   return dir
 }
@@ -158,7 +165,7 @@ async function listen() {
     if (!withinRoot(file)) return json(403, {})
     const resolved = safePath(file)
     if (!resolved) return json(404, {})
-    if (statSync(resolved).isDirectory()) file = join(file, 'index.html')
+    if (statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) file = join(file, 'index.html')
     const source = safeFile(file)
     if (!source) return json(404, {})
     const type = TYPES[extname(file)] || 'application/octet-stream'

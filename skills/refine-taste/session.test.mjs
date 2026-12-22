@@ -55,14 +55,17 @@ function feedback(get, slug, origin, host) {
 test('default session accepts local feedback and rejects other origins', async (t) => {
   const { canvas, port, get } = await fixture(t)
   assert.match((await get('/canvas/')).text, /local canvas/)
+  assert.equal((await get('/canvas/' + 'x'.repeat(300))).status, 404)
   assert.equal((await get('/__root', { host: 'external.test' })).status, 403)
   assert.equal((await feedback(get, 'canvas', 'https://localhost')).status, 403)
   assert.equal((await feedback(get, 'canvas', `http://localhost:${port}`)).status, 200)
   const waiting = run('wait', canvas)
   assert.equal(waiting.status, 0, waiting.stderr)
   assert.match(waiting.stdout, /fixture note/)
+  writeFileSync(join(canvas, 'feedback', '.gitignore'), 'old rule\n')
   // A reply is visible on the page and does not replace the claimed feedback.
   assert.equal(run('reply', canvas, 'fixture answer').status, 0)
+  assert.equal(readFileSync(join(canvas, 'feedback', '.gitignore'), 'utf8'), '*\n')
   assert.equal(JSON.parse((await get('/__state?slug=canvas')).text).reply, 'fixture answer')
 })
 
