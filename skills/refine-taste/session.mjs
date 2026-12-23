@@ -6,13 +6,11 @@
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, existsSync, statSync, lstatSync, realpathSync } from 'node:fs'
-import { lookup } from 'node:dns/promises'
 import { join, resolve, extname, dirname, relative, sep, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const [cmd, dirArg = 'taste', ...args] = process.argv.slice(2)
-const portArg = cmd === 'listen' ? args.shift() || '4848' : '4848'
+const [cmd, dirArg = 'taste', portArg = '4848'] = process.argv.slice(2)
 // a relative path is also looked for above the working folder, so taste/ is found from inside it
 let arg = resolve(dirArg)
 for (let d = dirname(process.cwd()); !existsSync(arg) && !isAbsolute(dirArg) && d !== dirname(d); d = dirname(d)) arg = join(d, dirArg)
@@ -48,18 +46,6 @@ const feedbackDir = (slug) => {
   const dir = safePath(path)
   // A feedback queue belongs to its canvas; never redirect writes through a link.
   return dir === path && statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : null
-}
-
-// Optional HTTPS proxy origin. The caller configures a trusted local proxy;
-// its exact hostname must resolve only to loopback before enabling it.
-async function proxyOrigin() {
-  if (!args.length) return null
-  if (args.length !== 2 || args[0] !== '--origin') throw new Error('Expected --origin https://<local-host>')
-  const url = new URL(args[1])
-  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('Expected an HTTPS origin without a path or credentials')
-  const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ''), { all: true })
-  if (!addresses.length || addresses.some(({ address }) => address !== '127.0.0.1' && address !== '::1')) throw new Error('Proxy origin must resolve only to loopback')
-  return url.origin
 }
 
 // published versions = the `versions` list in the viewer; a vN file alone is not published yet
@@ -105,14 +91,13 @@ function queue(slug) {
 // serve: reuse this dir's server, else start one detached on the first free port from 4848 (a
 // server for another dir keeps its port); prints the URL and exits, so it never blocks the agent
 async function serve() {
-  const origin = await proxyOrigin()
   const ours = async (p) => {
-    try { const info = await (await fetch(`http://127.0.0.1:${p}/__root`, { signal: AbortSignal.timeout(500) })).json(); return info.root === root && (info.origin || null) === origin } catch { return null }
+    try { return (await (await fetch(`http://127.0.0.1:${p}/__root`, { signal: AbortSignal.timeout(500) })).json()).root === root } catch { return null }
   }
   for (let p = 4848; p < 4868; p++) {
     let up = await ours(p)
     if (up === null) {
-      spawn(process.execPath, [fileURLToPath(import.meta.url), 'listen', root, String(p), ...args], { detached: true, stdio: 'ignore' }).unref()
+      spawn(process.execPath, [fileURLToPath(import.meta.url), 'listen', root, String(p)], { detached: true, stdio: 'ignore' }).unref()
       for (let i = 0; i < 30 && up === null; i++) await new Promise((r) => setTimeout(r, 100)), (up = await ours(p))
       if (!up) return console.log(`Could not start the server on port ${p}.`)
     }
@@ -121,12 +106,10 @@ async function serve() {
   console.log('No free port from 4848 to 4867.')
 }
 
-async function listen() {
+function listen() {
   const port = +portArg
-  const origin = await proxyOrigin()
   const local = new Set([`localhost:${port}`, `127.0.0.1:${port}`])
   const origins = new Set([...local].map((host) => `http://${host}`))
-  if (origin) { local.add(new URL(origin).host); origins.add(origin) }
   createServer((req, res) => {
     const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
     // Only this machine's own pages: a Host that isn't ours is DNS rebinding; feedback must come
@@ -136,7 +119,7 @@ async function listen() {
     try { url = new URL(req.url, 'http://x'); if (decodeURIComponent(url.pathname).includes('\0')) return json(400, {}) } catch { return json(400, {}) }
     const slug = url.searchParams.get('slug')
     if (url.pathname === '/__session.js') { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }); return res.end(readFileSync(join(here, 'session.js'))) }
-    if (url.pathname === '/__root') return json(200, { root, origin })
+    if (url.pathname === '/__root') return json(200, { root })
     if (url.pathname === '/__state') return canvasDir(slug) ? json(200, state(slug)) : json(404, {})
     if (url.pathname === '/__feedback' && req.method === 'POST') {
       const origin = req.headers.origin
@@ -210,7 +193,7 @@ function reply() {
 
 const fail = (e) => { console.error(e.message); process.exitCode = 1 }
 if (cmd === 'serve') serve().catch(fail)
-else if (cmd === 'listen') listen().catch(fail)
+else if (cmd === 'listen') listen()
 else if (cmd === 'wait') wait().catch(fail)
 else if (cmd === 'reply') reply()
 else console.log('node session.mjs serve <taste-dir> | wait <taste-dir>[/<slug>] | reply <taste-dir>/<slug> <text>')

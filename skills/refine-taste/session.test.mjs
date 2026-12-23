@@ -12,7 +12,7 @@ import { test } from 'node:test'
 const script = fileURLToPath(new URL('./session.mjs', import.meta.url))
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 5000 })
 
-async function fixture(t, ...args) {
+async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'taste-session-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const root = join(dir, 'taste')
@@ -24,7 +24,7 @@ async function fixture(t, ...args) {
   await once(probe, 'listening')
   const port = probe.address().port
   await new Promise((resolve) => probe.close(resolve))
-  const child = spawn(process.execPath, [script, 'listen', root, String(port), ...args], { stdio: 'ignore' })
+  const child = spawn(process.execPath, [script, 'listen', root, String(port)], { stdio: 'ignore' })
   const stopped = once(child, 'exit')
   t.after(async () => { child.kill(); await stopped })
   const get = (path, headers = {}, body) => new Promise((resolve, reject) => {
@@ -57,7 +57,8 @@ test('default session accepts local feedback and rejects other origins', async (
   assert.match((await get('/canvas/')).text, /local canvas/)
   assert.equal((await get('/canvas/' + 'x'.repeat(300))).status, 404)
   assert.equal((await get('/__root', { host: 'external.test' })).status, 403)
-  assert.equal((await feedback(get, 'canvas', 'https://localhost')).status, 403)
+  assert.equal((await feedback(get, 'canvas', `https://localhost:${port}`)).status, 403)
+  assert.equal((await feedback(get, 'canvas', `localhost:${port}`)).status, 403)
   assert.equal((await feedback(get, 'canvas', `http://localhost:${port}`)).status, 200)
   const waiting = run('wait', canvas)
   assert.equal(waiting.status, 0, waiting.stderr)
@@ -67,16 +68,6 @@ test('default session accepts local feedback and rejects other origins', async (
   assert.equal(run('reply', canvas, 'fixture answer').status, 0)
   assert.equal(readFileSync(join(canvas, 'feedback', '.gitignore'), 'utf8'), '*\n')
   assert.equal(JSON.parse((await get('/__state?slug=canvas')).text).reply, 'fixture answer')
-})
-
-test('explicit HTTPS proxy origin is allowed exactly', async (t) => {
-  // localhost resolves locally without requiring a specific proxy or DNS setup.
-  const { get } = await fixture(t, '--origin', 'https://localhost:9443')
-  assert.equal((await get('/canvas/', { host: 'localhost:9443' })).status, 200)
-  assert.equal((await get('/canvas/', { host: 'other.test' })).status, 403)
-  assert.equal((await feedback(get, 'canvas', 'http://localhost:9443', 'localhost:9443')).status, 403)
-  assert.equal((await feedback(get, 'canvas', 'https://localhost:9444', 'localhost:9443')).status, 403)
-  assert.equal((await feedback(get, 'canvas', 'https://localhost:9443', 'localhost:9443')).status, 200)
 })
 
 test('session confines files and feedback to the taste workspace', { skip: process.platform === 'win32' }, async (t) => {
