@@ -109,14 +109,21 @@ async function withPage(fn) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const timeout =(p, ms) => Promise.race([p, sleep(ms).then(() => undefined)])
+const timeout = (p, ms) => new Promise((resolve, reject) => {
+  const t = setTimeout(() => resolve(undefined), ms)
+  p.then((v) => { clearTimeout(t); resolve(v) }, (e) => { clearTimeout(t); reject(e) })
+})
 
 async function go(send, events, url) {
   const loaded = events('Page.loadEventFired').then(() => 'loaded')
   const nav = await send('Page.navigate', { url })
   if (nav && nav.errorText) throw new Error('Navigation failed (' + nav.errorText + '): ' + url)
   const done = await timeout(loaded, 30_000)
-  if (done !== 'loaded') throw new Error('Navigation did not finish loading within 30 s: ' + url)
+  if (done !== 'loaded') {
+    const state = await evaluate(send, 'document.readyState')
+    if (state === 'loading') throw new Error('Navigation did not finish loading within 30 s: ' + url)
+    console.warn('Load event did not fire within 30 s but the page is "' + state + '", continuing: ' + url)
+  }
 }
 
 async function evaluate(send, expression) {
@@ -259,6 +266,9 @@ const CONSENT = `(() => {
   // any language: accept first, else reject (either clears the banner), else hide it
   const accept = /^(accept|allow|agree|i agree|got it|ok|okay|accepter|tout accepter|j'accepte|autoriser|d'accord|akzeptieren|alle akzeptieren|zustimmen|einverstanden|aceptar|acepto|accetta|accetto|aceitar|accepteren|akkoord|godkänn|hyväksy)\\b/i
   const reject = /^(reject|decline|deny|refuser|tout refuser|ablehnen|alle ablehnen|rechazar|rifiuta|rejeitar|weigeren)\\b/i
+  // the cookie/consent wording used by the hide step below; a centred consent modal with
+  // its own backdrop is banner-like by wording alone, even when it floats off the edges
+  const consentText = /cookie|consent|gdpr|rgpd|privacy|datenschutz|confidentialit/i
   // only a button inside a fixed/sticky container at a viewport edge is banner-like; a page
   // without a banner must not lose an ordinary "OK" or "Allow" control to the accept regex
   const inBanner = (el) => {
@@ -266,7 +276,8 @@ const CONSENT = `(() => {
       const cs = getComputedStyle(n)
       if (cs.position === 'fixed' || cs.position === 'sticky') {
         const r = n.getBoundingClientRect()
-        return r.top <= 8 || r.bottom >= innerHeight - 8 || r.left <= 8 || r.right >= innerWidth - 8
+        const atEdge = r.top <= 8 || r.bottom >= innerHeight - 8 || r.left <= 8 || r.right >= innerWidth - 8
+        return atEdge || consentText.test(n.textContent || '')
       }
     }
     return false
@@ -279,7 +290,7 @@ const CONSENT = `(() => {
   if (b) { b.el.click(); return b.t }
   const banners = [...document.querySelectorAll('body *')].filter((el) => {
     const cs = getComputedStyle(el)
-    return (cs.position === 'fixed' || cs.position === 'sticky') && /cookie|consent|gdpr|rgpd|privacy|datenschutz|confidentialit/i.test(el.textContent || '') && el.getBoundingClientRect().height > 40 && el.getBoundingClientRect().top > 60
+    return (cs.position === 'fixed' || cs.position === 'sticky') && consentText.test(el.textContent || '') && el.getBoundingClientRect().height > 40 && el.getBoundingClientRect().top > 60
   })
   banners.forEach((el) => el.style.setProperty('display', 'none', 'important'))
   return banners.length ? 'hid a consent banner' : ''
