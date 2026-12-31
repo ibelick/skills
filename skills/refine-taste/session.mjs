@@ -18,7 +18,9 @@ if (cmd && !existsSync(arg)) {
   console.log(`No ${dirArg} in ${process.cwd()} or above it: run from the project that holds taste/.`)
   process.exit(1)
 }
-const isCanvas = existsSync(join(arg, 'index.html')) || existsSync(join(arg, 'canvas.js'))
+// a taste dir may hold its own index.html (a gallery): a page with canvases in its subfolders is not a canvas
+const holdsCanvases = () => readdirSync(arg).some((s) => existsSync(join(arg, s, 'canvas.js')))
+const isCanvas = existsSync(join(arg, 'canvas.js')) || (existsSync(join(arg, 'index.html')) && !holdsCanvases())
 const root = isCanvas ? dirname(arg) : arg // the taste dir
 
 // published versions = the `versions` list in the viewer; a vN file alone is not published yet
