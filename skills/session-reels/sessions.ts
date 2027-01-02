@@ -55,7 +55,7 @@ export function fileForKey(key: string, root = PROJECTS_ROOT): string | null {
 
 // Reading every transcript takes seconds, so summaries (already redacted) are kept on disk and
 // reused while a file is unchanged. Bump VERSION when what a summary holds, or redaction, changes.
-const VERSION = 4
+const VERSION = 5
 const cacheFile = () => join(process.env.SESSION_REELS_CACHE || join(homedir(), '.cache', 'session-reels'), 'sessions.json')
 type Entry = { stamp: string; summary: Listed }
 let cache: Map<string, Entry> | null = null

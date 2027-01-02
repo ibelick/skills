@@ -29,8 +29,9 @@ const SECRETS: RegExp[] = [
 ]
 
 // NAME=value, "name": "value", --name value, where the name says it is secret
-const NAMED = /((?:secret|token|passw(?:or)?d|passwd|passphrase|pwd|api[-_ ]?key|apikey|private[-_]?key|access[-_]?key|account[-_]?key|shared[-_]?key|client[-_]?secret|auth[-_]?key|credential|cookie|session[-_]?id)s?[A-Za-z0-9_-]{0,40}["'`]?\s{0,3}(?:=>|[:=])\s{0,3}["'`]?)(?!["'`\s])([^\s"'`,;}]{4,400})/gi
-const FLAG = /(--?(?:[a-z-]{0,20})(?:secret|token|password|passwd|api-?key|access-?key)[a-z-]{0,20}[ =]["']?)([^\s"']{4,400})/gi
+// A quoted value is hidden whole, spaces and all: a passphrase is one value, not its first word
+const NAMED = /((?:secret|token|passw(?:or)?d|passwd|passphrase|pwd|api[-_ ]?key|apikey|private[-_]?key|access[-_]?key|account[-_]?key|shared[-_]?key|client[-_]?secret|auth[-_]?key|credential|cookie|session[-_]?id)s?[A-Za-z0-9_-]{0,40}["'`]?\s{0,3}(?:=>|[:=])\s{0,3})(?:"((?:\\.|[^"\\\n]){4,400})"|'((?:\\.|[^'\\\n]){4,400})'|`((?:\\.|[^`\\]){4,400})`|([^\s"'`,;}]{4,400}))/gi
+const FLAG = /(--?(?:[a-z-]{0,20})(?:secret|token|password|passwd|api-?key|access-?key)[a-z-]{0,20}[ =])(?:"((?:\\.|[^"\\\n]){4,400})"|'((?:\\.|[^'\\\n]){4,400})'|([^\s"']{4,400}))/gi
 // "Bearer …" and the like, unless what follows is an ordinary word ("basic understanding")
 const SCHEME = /\b(Bearer|Basic|Token)(\s+)([A-Za-z0-9+/=._~-]{12,4000})/gi
 const isWord = (v: string) => /^[A-Za-z]?[a-z]+[.]?$/.test(v)
@@ -78,7 +79,11 @@ export function redact(input: string, ctx: Partial<RedactContext> = {}): string 
   for (const re of SECRETS) s = s.replace(re, HIDDEN)
   s = s.replace(SCHEME, (m, scheme: string, gap: string, v: string) => (isWord(v) ? m : scheme + gap + HIDDEN))
   // "tokens: not working" is prose; "password: hunter" is not
-  s = s.replace(NAMED, (m, name: string, v: string) => (isWord(v) && /(?:tokens?|cookies?|credentials?|keys?|ids?)\s{0,3}:\s{1,3}$/i.test(name) ? m : name + HIDDEN)).replace(FLAG, (_, name: string) => name + HIDDEN)
+  s = s.replace(NAMED, (m, name: string, dq?: string, sq?: string, bq?: string, v?: string) => {
+    const q = dq !== undefined ? '"' : sq !== undefined ? "'" : bq !== undefined ? '`' : ''
+    if (q) return name + q + HIDDEN + q
+    return isWord(v ?? '') && /(?:tokens?|cookies?|credentials?|keys?|ids?)\s{0,3}:\s{1,3}$/i.test(name) ? m : name + HIDDEN
+  }).replace(FLAG, (_, name: string, dq?: string, sq?: string) => name + (dq !== undefined ? `"${HIDDEN}"` : sq !== undefined ? `'${HIDDEN}'` : HIDDEN))
   s = s.replace(SAID, (_, lead: string) => lead + HIDDEN).replace(BY, (_, lead: string) => lead + HIDDEN).replace(LOGIN, (_, lead: string) => lead + HIDDEN).replace(DASH_P, (_, lead: string) => lead + HIDDEN)
   s = s.replace(CODE, (_, lead: string) => lead + '•••').replace(IBAN, '•••').replace(CARD, (m) => (luhn(m) ? '•••' : m)).replace(HEX, HIDDEN).replace(NATIONAL, '•••')
   s = s.replace(IPV6, (m) => (m.split(':').length > 3 && /[0-9]/.test(m) ? '•••' : m)).replace(INTERNAL, '•••')
