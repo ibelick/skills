@@ -98,6 +98,18 @@ test('ordinary text is left alone', () => {
     assert.equal(redact(t, ctx), t)
 })
 
+test('a quoted passphrase is hidden whole, spaces and all', () => {
+  for (const text of [
+    'DB_PASSWORD="correct horse battery staple"',
+    "clientSecret = 'correct horse battery staple'",
+    '--password "correct horse battery staple"',
+    "--api-key='correct horse battery staple'",
+  ]) {
+    const out = redact(text, ctx)
+    for (const word of ['correct', 'horse', 'battery', 'staple']) assert.ok(!out.includes(word), `${text} -> ${out}`)
+  }
+})
+
 test('a private key is hidden across the lines of a diff', () => {
   const key = ['-----BEGIN', ' PRIVATE KEY-----'].join('')
   const s = parseSession([
